@@ -39,6 +39,8 @@ jobs:
           MWS_GATE: ${{ secrets.MWS_GATE }}
           MWS_SA_KEY: ${{ secrets.MWS_SA_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUTO_FAILOVER: ${{ vars.AUTO_FAILOVER }}
+          AUTO_SYNC: ${{ vars.AUTO_SYNC }}
       - uses: actions/cache/save@v4
         if: always()
         with:

@@ -209,6 +209,15 @@ if (first) {
 // ---- Переключение FirstVDS <-> MWS: кнопки и автопауза. Режим берётся с самой MWS (failover-ctl status).
 const VPS = PRIMARY.name;
 const HOUR = 3600_000;
+// запуск workflow этого репозитория (act.yml - переключение, sync.yml - синхронизация кода MWS)
+async function dispatchWorkflow(file, inputs) {
+  const res = await fetch(`https://api.github.com/repos/${env("GITHUB_REPOSITORY")}/actions/workflows/${file}/dispatches`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env("GITHUB_TOKEN")}`, Accept: "application/vnd.github+json", "content-type": "application/json" },
+    body: JSON.stringify({ ref: "main", inputs: inputs ?? {} }),
+  });
+  return res.status;
+}
 const now = Date.now();
 const vps = state[VPS];
 if (env("MWS_GATE") && vps && !ruLost) try {
@@ -230,6 +239,20 @@ if (env("MWS_GATE") && vps && !ruLost) try {
   if (vps.up) state.__offeredUp = 0;
   if (!vps.up) state.__offeredDown = 0;
 
+  // Автопереключение (27.11.2026; включается переменной репозитория AUTO_FAILOVER=1): основной сервер не отвечает
+  // 3 проверки подряд (около 15 минут) с обеих точек, не отвечают минимум два сайта на нём, связь с РФ есть, не чаще раза в сутки.
+  // failover-ctl up сам откажется, если основной сервер ответит по привязке к IP. Возврат остаётся за кнопкой.
+  const AUTO_FAILS = 3;
+  const SITE_NAMES = ["etern8.tech", "chat.etern8.tech", "IWANT", "DH22"];
+  const sitesDown = SITE_NAMES.filter((n) => state[n] && !state[n].up && state[n].fails >= AUTO_FAILS).length;
+  if (env("AUTO_FAILOVER") === "1" && !vps.up && vps.fails >= AUTO_FAILS && sitesDown >= 2
+      && ["standby", "returned"].includes(fo.mode) && now - (state.__autoAt || 0) > 24 * HOUR) {
+    const code = await dispatchWorkflow("act.yml", { cmd: "up" });
+    if (code === 204) {
+      state.__autoAt = now; state.__offeredUp = now;
+      await telegram(`🤖 Автопереключение: FirstVDS не отвечает ${vps.fails} проверки подряд (около ${vps.fails * 5} минут), не отвечают ${sitesDown} сайта на нём. Переключаю сайты на MWS сам (данные из последнего ночного снимка). Когда FirstVDS оживёт, пришлю кнопку «Вернуть»: основные базы FirstVDS при возврате останутся, записи MWS сохранятся отдельно.`);
+    } else await telegram(`Автопереключение не запустилось (ответ GitHub ${code}). Нажми кнопку или напиши Claude.`);
+  }
   // switching/returning - переключение уже идёт; active - сайты уже на MWS
   if (!vps.up && ["standby", "returned"].includes(fo.mode) && now - (state.__offeredUp || 0) > HOUR) {
     await telegram("🔴 FirstVDS (основной сервер) не отвечает. Переключить сайты на резервный MWS? Данные будут из последнего ночного снимка FirstVDS, MWS включится из паузы сам (до 6 минут).",
@@ -237,9 +260,19 @@ if (env("MWS_GATE") && vps && !ruLost) try {
     state.__offeredUp = now;
   }
   if (vps.up && fo.mode === "active" && now - (state.__offeredDown || 0) > 6 * HOUR) {
-    await telegram("✅ FirstVDS снова отвечает, а сайты на MWS. Вернуть на FirstVDS? Базы MWS переедут на FirstVDS, прежние базы FirstVDS сохранятся рядом.",
+    await telegram("✅ FirstVDS снова отвечает, а сайты на MWS. Вернуть на FirstVDS? Основные базы FirstVDS останутся (в них данные новее снимка, с которого стартовала MWS), записи MWS за время работы сохранятся отдельно, придёт отчёт, что менялось.",
       [["Вернуть на FirstVDS", "fo:down"], ["Пока нет", "fo:wait"]]);
     state.__offeredDown = now;
+  }
+  // Ежедневная синхронизация кода MWS с основным сервером (workflow sync): ночью 01:00-04:00 UTC, пока основной жив
+  // и MWS в ожидании; MWS включается на время копирования и снова выключается. Отключить: переменная AUTO_SYNC=0.
+  const hourUtc = new Date().getUTCHours();
+  if (env("AUTO_SYNC") !== "0" && vps.up && ["standby", "returned"].includes(fo.mode) && hourUtc >= 1 && hourUtc < 4
+      && now - (state.__syncAt || 0) > 20 * HOUR) {
+    const code = await dispatchWorkflow("sync.yml");
+    console.log(`синхронизация кода MWS: запуск workflow sync, ответ ${code}`);
+    if (code === 204) state.__syncAt = now;
+    else if (now - (state.__syncErr || 0) > 6 * HOUR) { await telegram(`Дозор: не запустил ночную синхронизацию кода MWS (ответ GitHub ${code}).`); state.__syncErr = now; }
   }
   // Автопауза: через 2 ч после возврата, если на MWS нет новых заказов/заявок и почти нет посетителей
   if (fo.mode === "returned" && fo.since && now - Date.parse(fo.since) > 2 * HOUR) {
