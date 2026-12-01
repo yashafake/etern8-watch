@@ -35,6 +35,15 @@ async function api(method, path, body) {
 
 export const getVm = () => api("GET", VM);
 export const powerOf = (vm) => vm?.status?.hardware?.power ?? "UNKNOWN";
+// заказанное питание (spec). 28.11-01.12.2026: после OFF гостевая ОС выключилась, а операция MWS зависла,
+// status три дня показывал ON при spec OFF. Такое состояние = зависшая операция, лечится в консоли MWS.
+export const specPowerOf = (vm) => vm?.spec?.hardware?.power ?? "UNKNOWN";
+// дождаться, пока status станет нужным (по умолчанию до 5 минут); вернуть последний status
+export async function waitPower(power, ms = 300000) {
+  let p = "UNKNOWN";
+  for (let t = 0; t <= ms; t += 15000) { p = powerOf(await getVm()); if (p === power) break; await new Promise((r) => setTimeout(r, 15000)); }
+  return p;
+}
 
 // Включить/выключить ВМ: тот же spec с другим hardware.power (не проверено на боевой ВМ, проверить на учениях)
 export async function setPower(power) {

@@ -2,7 +2,7 @@
 // 27.11.2026: failover-sync не запускался с 05.11, и при переключении на MWS ушли старые релизы сайтов.
 // Порядок: ВМ MWS включить (если выключена) -> failover-sync на MWS (по SSH-ключу дозора, в фоне) -> дождаться ->
 // вернуть ВМ в паузу. Если в это время MWS не в ожидании (идёт или завершилось переключение) - ничего не трогаем и ВМ не выключаем.
-import { getVm, powerOf, setPower, gate, mwsStatus } from "./mws.mjs";
+import { getVm, powerOf, specPowerOf, waitPower, setPower, gate, mwsStatus } from "./mws.mjs";
 
 const env = (n) => process.env[n] ?? "";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -19,7 +19,11 @@ const parse = (out) => Object.fromEntries(out.split("\n").filter((l) => l.includ
 let woke = false;
 let ok = false;
 try {
-  const power = powerOf(await getVm());
+  const vm0 = await getVm();
+  const power = powerOf(vm0), spec = specPowerOf(vm0);
+  console.log(`ВМ MWS: status ${power}, spec ${spec}`);
+  if (power === "ON" && spec === "OFF")
+    throw new Error("ВМ MWS зависла в выключении (в API status ON, заказано OFF). В консоли MWS: ВМ vm-kanwoy, «Выключить», дождаться «Остановлена», затем workflow sync");
   if (power !== "ON") {
     console.log(`ВМ MWS ${power}, включаю`);
     await setPower("ON");
@@ -27,7 +31,7 @@ try {
   }
   let st = mwsStatus();
   for (let i = 0; i < 32 && !st.reachable; i++) { await sleep(15000); st = mwsStatus(); }
-  if (!st.reachable) throw new Error("MWS не отвечает по SSH 8 минут после включения");
+  if (!st.reachable) throw new Error(`MWS не отвечает по SSH 8 минут после включения (status ${powerOf(await getVm())}${woke ? "" : ", ВМ уже числилась включённой: возможно, зависла операция MWS, проверить в консоли"})`);
   if (!["standby", "returned"].includes(st.mode)) {
     console.log(`режим MWS ${st.mode}: синхронизацию пропускаю, ВМ не трогаю`);
     woke = false;
@@ -56,6 +60,9 @@ try {
       if (st.reachable && ["standby", "returned"].includes(st.mode)) {
         gate("standby");
         console.log(await setPower("OFF"));
+        const p = await waitPower("OFF");
+        console.log(`ВМ MWS после выключения: status ${p}`);
+        if (p !== "OFF") await telegram(`Синхронизация MWS прошла, но ВМ не выключилась за 5 минут (status ${p}). В консоли MWS: vm-kanwoy, «Выключить». Иначе следующая ночь не пройдёт, а ВМ оплачивается как включённая.`);
       } else console.log(`ВМ не выключаю: режим ${st.mode}`);
     } catch (e) {
       console.error(e);
