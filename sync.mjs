@@ -38,16 +38,25 @@ try {
     process.exit(0);
   }
   if (st.mode === "returned") gate("standby");   // failover-sync работает только в standby
-  console.log(gate("sync"));
-  let status = { running: "1" };
-  for (let i = 0; i < 160 && status.running !== "0"; i++) {   // до ~55 минут
-    await sleep(20000);
-    status = parse(gate("sync-status"));
+  // до 3 попыток: обрыв связи MWS-main посреди rsync (02.12.2026 в 01:04 один обрыв SSH, код 255) лечится повтором,
+  // rsync докачивает разницу. Другие причины сбоя повторять нет смысла.
+  const TRANSIENT = /код (255|30|35|12)\b|Broken pipe|Connection (reset|closed|timed out)|timeout in data/i;
+  let status;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    console.log(gate("sync"));
+    status = { running: "1" };
+    for (let i = 0; i < 160 && status.running !== "0"; i++) {   // до ~55 минут
+      await sleep(20000);
+      status = parse(gate("sync-status"));
+    }
+    if (status.running !== "0") throw new Error("синхронизация идёт больше 55 минут");
+    const syncedAt = Date.parse(status["synced-at"]?.split(" ")[0] ?? "");
+    ok = Number.isFinite(syncedAt) && Date.now() - syncedAt < 2 * 3600_000;
+    console.log(`итог (попытка ${attempt}): synced-at=${status["synced-at"]} ok=${ok} last=${status.last}`);
+    if (ok || attempt === 3 || !TRANSIENT.test(status.last ?? "")) break;
+    console.log("обрыв связи, повторяю через минуту");
+    await sleep(60000);
   }
-  if (status.running !== "0") throw new Error("синхронизация идёт больше 55 минут");
-  const syncedAt = Date.parse(status["synced-at"]?.split(" ")[0] ?? "");
-  ok = Number.isFinite(syncedAt) && Date.now() - syncedAt < 2 * 3600_000;
-  console.log(`итог: synced-at=${status["synced-at"]} ok=${ok} last=${status.last}`);
   if (!ok) throw new Error(`синхронизация не дошла до конца: ${status.last ?? "нет данных"}`);
 } catch (e) {
   console.error(e);
